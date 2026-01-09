@@ -23,6 +23,8 @@ install_dependencies() (
 
 convert_file() (
     qemu-img convert -p -f qcow2 -O raw $FILE.img $FILE.raw
+    # Resize raw image BEFORE mounting
+    qemu-img resize $FILE.raw +1G
 )
 
 extract_partition_offset() (
@@ -35,7 +37,13 @@ mount_partition() (
 )
 
 unmount_partition() (
-    umount $CHROOT_DIR
+    USED_KB=$(du -ks /mnt/colima-img | cut -f1)
+    THRESHOLD_KB=$(( USED_KB + 300000 ))  # add ~300MB buffer
+    SIZE_GB=$(( (THRESHOLD_KB / 1024 / 1024) + 1 ))
+    SIZE_MB=$(( (THRESHOLD_KB / 1024 ) + 1 ))
+    echo "Estimated shrink size: ${SIZE_GB}G (${SIZE_MB}M)"
+    # resize2fs, parted, and truncate based on this value
+    umount -l $CHROOT_DIR
 )
 
 chroot_exec() (
@@ -55,7 +63,7 @@ install_packages() (
     chroot_exec apt-get update
 
     # packages common to all runtimes, to prevent from final purging
-    chroot_exec apt-get install -y iptables socat sshfs cloud-init lsb-release python3-apt gnupg curl wget
+    chroot_exec apt-get install -y iptables curl git
 
     # none
     if [ "$RUNTIME" == "none" ]; then
@@ -72,7 +80,21 @@ install_packages() (
             chroot_exec sh /tmp/get-docker.sh --version $DOCKER_VERSION
             chroot_exec rm /tmp/get-docker.sh
             chroot_exec apt-mark hold docker-ce docker-ce-cli containerd.io
+            
+            chroot_exec curl -fsSL https://packages.gitlab.com/runner/gitlab-runner/packages/ubuntu/noble/gitlab-runner-helper-images_17.10.1-1_all.deb/download.deb -o /tmp/gitlab-runner-helper-images.deb
+            chroot_exec apt-get clean
+            chroot_exec df -h
+            chroot_exec apt-get install -y /tmp/gitlab-runner-helper-images.deb
+            chroot_exec rm /tmp/gitlab-runner-helper-images.deb
+            chroot_exec curl -fsSL https://packages.gitlab.com/runner/gitlab-runner/packages/ubuntu/noble/gitlab-runner_17.10.1-1_amd64.deb/download.deb -o /tmp/gitlab-runner.deb
+            chroot_exec apt-get install -y /tmp/gitlab-runner.deb
+            chroot_exec rm /tmp/gitlab-runner.deb
+            
+            chroot_exec docker pull docker:dind
+            
+            #apk add git make bash sqlite-dev zlib-dev
             chroot_exec apt-get purge -y dmsetup xz-utils
+            chroot_exec apt-get clean
         )
     fi
 
@@ -109,13 +131,14 @@ EOF'
         )
     fi
 
+    chroot_exec apt-get clean -y
     chroot_exec apt-get purge -y apport console-setup-linux dbus-user-session liblocale-gettext-perl lxd-agent-loader lxd-installer parted pciutils pollinate python3-gi snapd ssh-import-id
     chroot_exec apt-get purge -y ubuntu-advantage-tools ubuntu-cloud-minimal ubuntu-drivers-common ubuntu-release-upgrader-core unattended-upgrades
 
     chroot_exec apt-get autoremove -y
     chroot_exec apt-get clean -y
     chroot_exec sh -c "rm -rf /var/lib/apt/lists/* /var/cache/apt/*"
-
+    
     # binfmt
     (
         cd /tmp
@@ -127,8 +150,8 @@ EOF'
     # clean traces
     chroot_exec rm /etc/resolv.conf
     chroot_exec mv /etc/resolv.conf.bak /etc/resolv.conf
-    chroot_exec umount /dev/pts
-    chroot_exec umount /proc
+    chroot_exec umount /dev/pts || true
+    chroot_exec umount /proc || true
 
     # fill partition with zeros, to recover space during compression
     chroot_exec dd if=/dev/zero of=/root/zero || echo done
@@ -137,6 +160,7 @@ EOF'
 
 compress_file() (
     qcow_file="${FILE}-${RUNTIME}"
+    # qemu-img resize $FILE.raw -750M
     qemu-img convert -p -f raw -O qcow2 -c $FILE.raw $qcow_file.qcow2
     dir="$(dirname $qcow_file)"
     filename="$(basename $qcow_file)"

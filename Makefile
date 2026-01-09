@@ -8,7 +8,7 @@ BINFMT_QEMU_VERSION ?= 7.0.0
 RUNTIME ?= docker
 
 # docker
-DOCKER_VERSION=27.4.0
+DOCKER_VERSION=28.0.2
 
 # containerd dependency
 NERDCTL_VERSION ?= 2.0.2
